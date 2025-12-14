@@ -1,0 +1,114 @@
+
+services:
+  # PostgreSQL - Banco de dados para usuários
+  postgres:
+    image: postgres:15-alpine
+    container_name: chat_postgres
+    environment:
+      POSTGRES_USER: chatuser
+      POSTGRES_PASSWORD: chatpass
+      POSTGRES_DB: chatdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - chat_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chatuser -d chatdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis - Cache e mensagens em tempo real
+  redis:
+    image: redis:7-alpine
+    container_name: chat_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - chat_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Auth Service
+  auth_service:
+    build:
+      context: .
+      dockerfile: main/auth_service/Dockerfile
+    container_name: auth_service
+    environment:
+      DATABASE_URL: postgresql+asyncpg://chatuser:chatpass@postgres:5432/chatdb
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: your-secret-key-change-in-production
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRATION: 3600
+      SERVICE_PORT: 8001
+      PYTHONPATH: /app
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - chat_network
+
+  # Chat Service
+  chat_service:
+    build:
+      context: .
+      dockerfile: main/chat_service/Dockerfile
+    container_name: chat_service
+    environment:
+      DATABASE_URL: postgresql+asyncpg://chatuser:chatpass@postgres:5432/chatdb
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth_service:8001
+      JWT_SECRET: your-secret-key-change-in-production
+      JWT_ALGORITHM: HS256
+      SERVICE_PORT: 8002
+      PYTHONPATH: /app
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth_service:
+        condition: service_started
+    networks:
+      - chat_network
+
+  # Frontend React
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: chat_frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - auth_service
+      - chat_service
+    networks:
+      - chat_network
+    environment:
+      - REACT_APP_AUTH_API_URL=http://localhost:8001
+      - REACT_APP_CHAT_API_URL=http://localhost:8002
+      - REACT_APP_WS_URL=ws://localhost:8002
+
+networks:
+  chat_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
